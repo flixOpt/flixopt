@@ -426,22 +426,20 @@ def _merge_color_kwargs(
 class StatisticsAccessor:
     """Statistics accessor for FlowSystem. Access via ``flow_system.stats``.
 
-    This accessor provides data properties for optimization results. Small results are
-    cached; time-resolved results that would duplicate large arrays (``flow_hours``,
-    ``temporal_effects``) are recomputed on each access to keep memory low.
+    This accessor provides cached data properties for optimization results.
     Use ``.plot`` for visualization methods.
 
     Data Properties:
         ``flow_rates`` : xr.Dataset
             Flow rates for all flows.
         ``flow_hours`` : xr.Dataset
-            Flow hours (energy) for all flows (not cached).
+            Flow hours (energy) for all flows (not cached, cheap to compute).
         ``sizes`` : xr.Dataset
             Sizes for all flows.
         ``charge_states`` : xr.Dataset
             Charge states for all storage components.
         ``temporal_effects`` : xr.Dataset
-            Temporal effects per contributor per timestep (not cached).
+            Temporal effects per contributor per timestep.
         ``temporal_effects_summed`` : xr.Dataset
             Temporal effects per contributor, summed over time.
         ``periodic_effects`` : xr.Dataset
@@ -466,6 +464,7 @@ class StatisticsAccessor:
         self._sizes: xr.Dataset | None = None
         self._charge_states: xr.Dataset | None = None
         self._effect_share_factors: dict[str, dict] | None = None
+        self._temporal_effects: xr.Dataset | None = None
         self._temporal_effects_summed: xr.Dataset | None = None
         self._periodic_effects: xr.Dataset | None = None
         self._total_effects: xr.Dataset | None = None
@@ -672,26 +671,23 @@ class StatisticsAccessor:
             >>> # Group by component
             >>> statistics.temporal_effects['costs'].groupby('component').sum()
 
-        Note:
-            Not cached: this holds a full time series per contributor and effect, so it is
-            rebuilt on each access. Store the result if you need it repeatedly, or use
-            :attr:`temporal_effects_summed` if you only need totals over time.
-
         Returns:
             xr.Dataset with effects as variables and contributor dimension.
         """
         self._require_solution()
-        ds = self._create_effects_dataset('temporal')
-        dim_order = ['time', 'period', 'scenario', 'contributor']
-        return ds.transpose(*dim_order, missing_dims='ignore')
+        if self._temporal_effects is None:
+            ds = self._create_effects_dataset('temporal')
+            dim_order = ['time', 'period', 'scenario', 'contributor']
+            self._temporal_effects = ds.transpose(*dim_order, missing_dims='ignore')
+        return self._temporal_effects
 
     @property
     def temporal_effects_summed(self) -> xr.Dataset:
         """Temporal effects per contributor, summed over time.
 
         Same as :attr:`temporal_effects` summed over the temporal dimensions (weighted by
-        cluster weights for clustered systems), but computed without building the
-        time-resolved data. Small and cached.
+        cluster weights for clustered systems), but computed directly from the solution
+        without building the time-resolved data. Cheap to compute and small to cache.
 
         Returns a Dataset where each effect is a data variable with dimensions
         [contributor] (plus period/scenario if present).
@@ -867,7 +863,6 @@ class StatisticsAccessor:
         """Create dataset containing effect totals for all contributors.
 
         Detects contributors (flows, components, etc.) from solution data variables.
-        Only contributors with shares in the requested mode(s) are included.
         Excludes effect-to-effect shares which are intermediate conversions.
         Provides component and component_type coordinates for flexible groupby operations.
 
@@ -879,8 +874,6 @@ class StatisticsAccessor:
         solution = self._fs.solution
         sum_temporal = sum_temporal or mode == 'total'
         template = self._create_template_for_mode('total' if sum_temporal else mode)
-        # Determine modes to process
-        modes_to_process = ['temporal', 'periodic'] if mode == 'total' else [mode]
 
         # Detect contributors from solution data variables
         # Pattern: {contributor}->{effect}(temporal) or {contributor}->{effect}(periodic)
@@ -890,7 +883,7 @@ class StatisticsAccessor:
         detected_contributors: set[str] = set()
         for var in solution.data_vars:
             match = contributor_pattern.match(str(var))
-            if match and match.group(3) in modes_to_process:
+            if match:
                 contributor = match.group(1)
                 # Exclude effect-to-effect shares (e.g., costs(temporal) -> Effect1(temporal))
                 base_name = contributor.split('(')[0] if '(' in contributor else contributor
@@ -919,6 +912,9 @@ class StatisticsAccessor:
 
         parents = [get_parent_component(c) for c in contributors]
         contributor_types = [get_contributor_type(c) for c in contributors]
+
+        # Determine modes to process
+        modes_to_process = ['temporal', 'periodic'] if mode == 'total' else [mode]
 
         ds = xr.Dataset()
 
@@ -959,10 +955,7 @@ class StatisticsAccessor:
                 contributor_arrays.append(share_total.expand_dims(contributor=[contributor]))
 
             # Concatenate all contributors for this effect
-            if contributor_arrays:
-                da = xr.concat(contributor_arrays, dim='contributor', coords='minimal', join='outer').rename(effect)
-            else:
-                da = template.expand_dims(contributor=[]).rename(effect)
+            da = xr.concat(contributor_arrays, dim='contributor', coords='minimal', join='outer').rename(effect)
             # Add unit attribute from effect definition
             da.attrs['unit'] = self.effect_units.get(effect, '')
             ds[effect] = da
@@ -2218,7 +2211,7 @@ class StatisticsPlotAccessor:
             effects_ds = self._stats.periodic_effects
         elif aspect == 'temporal':
             # The time-resolved data is only needed when plotting over time or selecting along time.
-            # Otherwise time is summed away below, so use the small cached summed variant instead.
+            # Otherwise time is summed away below, so use the small summed variant instead.
             # (Clustered systems keep the time-resolved path, which sums 'time' but keeps 'cluster'.)
             selects_time = select is not None and any(k in ('time', 'cluster') for k in select)
             if by == 'time' or selects_time or self._fs.clusters is not None:

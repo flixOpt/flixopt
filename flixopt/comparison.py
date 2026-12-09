@@ -433,6 +433,7 @@ class ComparisonStatistics:
         self._storage_sizes: xr.Dataset | None = None
         self._sizes: xr.Dataset | None = None
         self._charge_states: xr.Dataset | None = None
+        self._temporal_effects: xr.Dataset | None = None
         self._temporal_effects_summed: xr.Dataset | None = None
         self._periodic_effects: xr.Dataset | None = None
         self._total_effects: xr.Dataset | None = None
@@ -478,10 +479,7 @@ class ComparisonStatistics:
 
     @property
     def flow_hours(self) -> xr.Dataset:
-        """Combined flow hours (energy) with 'case' dimension.
-
-        Not cached: holds a full time series per flow and case. Store the result if needed repeatedly.
-        """
+        """Combined flow hours (energy) with 'case' dimension (not cached, cheap to compute)."""
         return self._concat_property('flow_hours')
 
     @property
@@ -514,12 +512,10 @@ class ComparisonStatistics:
 
     @property
     def temporal_effects(self) -> xr.Dataset:
-        """Combined temporal effects with 'case' dimension.
-
-        Not cached: holds a full time series per contributor, effect and case. Store the result
-        if needed repeatedly, or use :attr:`temporal_effects_summed` for totals over time.
-        """
-        return self._concat_property('temporal_effects')
+        """Combined temporal effects with 'case' dimension."""
+        if self._temporal_effects is None:
+            self._temporal_effects = self._concat_property('temporal_effects')
+        return self._temporal_effects
 
     @property
     def temporal_effects_summed(self) -> xr.Dataset:
