@@ -53,10 +53,11 @@ stats = flow_system.statistics
 | Property | Description |
 |----------|-------------|
 | `flow_rates` | All flow rate variables as xarray Dataset |
-| `flow_hours` | Flow hours (flow_rate × hours_per_timestep) |
+| `flow_hours` | Flow hours (flow_rate × hours_per_timestep, recomputed on each access) |
 | `sizes` | All size variables (fixed and optimized) |
 | `charge_states` | Storage charge state variables |
-| `temporal_effects` | Temporal effects per contributor per timestep |
+| `temporal_effects` | Temporal effects per contributor per timestep (recomputed on each access) |
+| `temporal_effects_summed` | Temporal effects per contributor, summed over time (cached) |
 | `periodic_effects` | Periodic (investment) effects per contributor |
 | `total_effects` | Total effects (temporal + periodic) per contributor |
 | `effect_share_factors` | Conversion factors between effects |
@@ -98,6 +99,9 @@ stats = flow_system.statistics
 # Temporal effects per timestep (costs, CO2, etc. per contributor)
 stats.temporal_effects['costs']  # DataArray with dims [time, contributor]
 stats.temporal_effects['costs'].sum('contributor')  # Total per timestep
+
+# Temporal effects summed over time (small and cached, no time series needed)
+stats.temporal_effects_summed['costs']  # DataArray with dim [contributor]
 
 # Periodic effects (investment costs, etc.)
 stats.periodic_effects['costs']  # DataArray with dim [contributor]
@@ -349,6 +353,7 @@ The `Comparison.statistics` accessor mirrors all `StatisticsAccessor` properties
 | `storage_sizes` | Storage capacities |
 | `charge_states` | Storage charge states |
 | `temporal_effects` | Effects per timestep |
+| `temporal_effects_summed` | Effects summed over time |
 | `periodic_effects` | Investment effects |
 | `total_effects` | Combined effects |
 
