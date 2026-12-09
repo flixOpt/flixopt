@@ -11,6 +11,13 @@ For more details regarding the individual PRs and contributors, please refer to 
 
 ---
 
+## [9.1.1](https://github.com/flixOpt/flixopt/compare/v9.1.0...v9.1.1) (2026-12-09)
+
+
+### Performance Improvements
+
+* reduce memory held by statistics caches ([#790](https://github.com/flixOpt/flixopt/issues/790)) ([e5f0252](https://github.com/flixOpt/flixopt/commit/e5f0252cc20e6f09d4e9629c059890bcfd750f68))
+
 ## [9.1.0](https://github.com/flixOpt/flixopt/compare/v9.0.0...v9.1.0) (2026-10-19)
 
 
