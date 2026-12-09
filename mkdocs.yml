@@ -322,6 +322,10 @@ plugins:
       enable_creation_date: true
       type: timeago
       fallback_to_build_date: true
+      # changelog.md is generated during the build and has no git history: its two build-time
+      # timestamps can straddle a second and trip a strict-mode warning (plugin issue #246)
+      exclude:
+        - changelog.md
 
   # Optional: Add better navigation
   - tags
