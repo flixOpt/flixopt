@@ -685,9 +685,13 @@ class StatisticsAccessor:
     def temporal_effects_summed(self) -> xr.Dataset:
         """Temporal effects per contributor, summed over time.
 
-        Same as :attr:`temporal_effects` summed over the temporal dimensions (weighted by
+        Equivalent to summing :attr:`temporal_effects` over the temporal dimensions (weighted by
         cluster weights for clustered systems), but computed directly from the solution
         without building the time-resolved data. Cheap to compute and small to cache.
+
+        Like :attr:`periodic_effects` and :attr:`total_effects`, a contributor without a share
+        in an effect is NaN (where ``temporal_effects[...].sum('time')`` would give 0). Use
+        ``.fillna(0)`` if zeros are needed; sums over ``contributor`` are unaffected.
 
         Returns a Dataset where each effect is a data variable with dimensions
         [contributor] (plus period/scenario if present).
