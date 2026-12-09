@@ -433,13 +433,15 @@ class StatisticsAccessor:
         ``flow_rates`` : xr.Dataset
             Flow rates for all flows.
         ``flow_hours`` : xr.Dataset
-            Flow hours (energy) for all flows.
+            Flow hours (energy) for all flows (not cached, cheap to compute).
         ``sizes`` : xr.Dataset
             Sizes for all flows.
         ``charge_states`` : xr.Dataset
             Charge states for all storage components.
         ``temporal_effects`` : xr.Dataset
             Temporal effects per contributor per timestep.
+        ``temporal_effects_summed`` : xr.Dataset
+            Temporal effects per contributor, summed over time.
         ``periodic_effects`` : xr.Dataset
             Periodic (investment) effects per contributor.
         ``total_effects`` : xr.Dataset
@@ -457,13 +459,13 @@ class StatisticsAccessor:
         self._fs = flow_system
         # Cached data
         self._flow_rates: xr.Dataset | None = None
-        self._flow_hours: xr.Dataset | None = None
         self._flow_sizes: xr.Dataset | None = None
         self._storage_sizes: xr.Dataset | None = None
         self._sizes: xr.Dataset | None = None
         self._charge_states: xr.Dataset | None = None
         self._effect_share_factors: dict[str, dict] | None = None
         self._temporal_effects: xr.Dataset | None = None
+        self._temporal_effects_summed: xr.Dataset | None = None
         self._periodic_effects: xr.Dataset | None = None
         self._total_effects: xr.Dataset | None = None
         # Plotting accessor (lazy)
@@ -572,7 +574,8 @@ class StatisticsAccessor:
             data_vars = {}
             for v in flow_rate_vars:
                 flow_label = v.rsplit('|', 1)[0]  # Extract label from 'label|flow_rate'
-                da = self._fs.solution[v].copy()
+                # Shallow copy: new attrs, but data stays shared with the solution (no duplicate array)
+                da = self._fs.solution[v].copy(deep=False)
                 # Add carrier and unit as attributes
                 carrier = flow_carriers.get(flow_label)
                 da.attrs['carrier'] = carrier
@@ -590,20 +593,15 @@ class StatisticsAccessor:
             - 'unit': energy unit (e.g., 'kWh', 'm3/s*h')
         """
         self._require_solution()
-        if self._flow_hours is None:
-            hours = self._fs.timestep_duration
-            flow_rates = self.flow_rates
-            # Multiply and preserve/transform attributes
-            data_vars = {}
-            for var in flow_rates.data_vars:
-                da = flow_rates[var] * hours
-                da.attrs['carrier'] = flow_rates[var].attrs.get('carrier')
-                # Convert power unit to energy unit (e.g., 'kW' -> 'kWh', 'm3/s' -> 'm3/s*h')
-                power_unit = flow_rates[var].attrs.get('unit', '')
-                da.attrs['unit'] = f'{power_unit}*h' if power_unit else ''
-                data_vars[var] = da
-            self._flow_hours = xr.Dataset(data_vars)
-        return self._flow_hours
+        # Not cached: a single multiply is cheap, and caching would hold a full copy of all flow rates.
+        with xr.set_options(keep_attrs=True):
+            ds = self.flow_rates * self._fs.timestep_duration
+        for var in ds.data_vars:
+            attrs = ds.variables[var].attrs
+            # Convert power unit to energy unit (e.g., 'kW' -> 'kWh', 'm3/s' -> 'm3/s*h')
+            power_unit = attrs.get('unit', '')
+            attrs['unit'] = f'{power_unit}*h' if power_unit else ''
+        return ds
 
     @property
     def flow_sizes(self) -> xr.Dataset:
@@ -682,6 +680,42 @@ class StatisticsAccessor:
             dim_order = ['time', 'period', 'scenario', 'contributor']
             self._temporal_effects = ds.transpose(*dim_order, missing_dims='ignore')
         return self._temporal_effects
+
+    @property
+    def temporal_effects_summed(self) -> xr.Dataset:
+        """Temporal effects per contributor, summed over time.
+
+        Equivalent to summing :attr:`temporal_effects` over the temporal dimensions (weighted by
+        cluster weights for clustered systems), but computed directly from the solution
+        without building the time-resolved data. Cheap to compute and small to cache.
+
+        Like :attr:`periodic_effects` and :attr:`total_effects`, a contributor without a share
+        in an effect is NaN (where ``temporal_effects[...].sum('time')`` would give 0). Use
+        ``.fillna(0)`` if zeros are needed; sums over ``contributor`` are unaffected.
+
+        Returns a Dataset where each effect is a data variable with dimensions
+        [contributor] (plus period/scenario if present).
+
+        Coordinates:
+            - contributor: Individual contributor labels
+            - component: Parent component label for groupby operations
+            - component_type: Component type (e.g., 'Boiler', 'Source', 'Sink')
+
+        Examples:
+            >>> # Operational costs per contributor
+            >>> statistics.temporal_effects_summed['costs']
+            >>> # Group by component
+            >>> statistics.temporal_effects_summed['costs'].groupby('component').sum()
+
+        Returns:
+            xr.Dataset with effects as variables and contributor dimension.
+        """
+        self._require_solution()
+        if self._temporal_effects_summed is None:
+            ds = self._create_effects_dataset('temporal', sum_temporal=True)
+            dim_order = ['period', 'scenario', 'contributor']
+            self._temporal_effects_summed = ds.transpose(*dim_order, missing_dims='ignore')
+        return self._temporal_effects_summed
 
     @property
     def periodic_effects(self) -> xr.Dataset:
@@ -827,15 +861,23 @@ class StatisticsAccessor:
         else:
             return xr.DataArray(np.nan)
 
-    def _create_effects_dataset(self, mode: Literal['temporal', 'periodic', 'total']) -> xr.Dataset:
+    def _create_effects_dataset(
+        self, mode: Literal['temporal', 'periodic', 'total'], sum_temporal: bool = False
+    ) -> xr.Dataset:
         """Create dataset containing effect totals for all contributors.
 
         Detects contributors (flows, components, etc.) from solution data variables.
         Excludes effect-to-effect shares which are intermediate conversions.
         Provides component and component_type coordinates for flexible groupby operations.
+
+        Args:
+            mode: Which shares to include ('total' combines temporal and periodic).
+            sum_temporal: Sum temporal shares over the temporal dimensions (weighted by
+                cluster weights). Always applied for mode 'total'.
         """
         solution = self._fs.solution
-        template = self._create_template_for_mode(mode)
+        sum_temporal = sum_temporal or mode == 'total'
+        template = self._create_template_for_mode('total' if sum_temporal else mode)
 
         # Detect contributors from solution data variables
         # Pattern: {contributor}->{effect}(temporal) or {contributor}->{effect}(periodic)
@@ -901,7 +943,7 @@ class StatisticsAccessor:
                             da = solution[label] * factor
                             # For total mode, sum temporal over time (apply cluster_weight for proper weighting)
                             # Sum over all temporal dimensions (time, and cluster if present)
-                            if mode == 'total' and current_mode == 'temporal' and 'time' in da.dims:
+                            if sum_temporal and current_mode == 'temporal' and 'time' in da.dims:
                                 weighted = da * self._fs.weights.get('cluster', 1.0)
                                 temporal_dims = [d for d in weighted.dims if d not in ('period', 'scenario')]
                                 da = weighted.sum(temporal_dims)
@@ -930,8 +972,9 @@ class StatisticsAccessor:
 
         # Validation: check totals match solution
         suffix_map = {'temporal': '(temporal)|per_timestep', 'periodic': '(periodic)', 'total': ''}
+        suffix = '(temporal)' if mode == 'temporal' and sum_temporal else suffix_map[mode]
         for effect in self._fs.effects:
-            label = f'{effect}{suffix_map[mode]}'
+            label = f'{effect}{suffix}'
             if label in solution:
                 computed = ds[effect].sum('contributor')
                 found = solution[label]
@@ -1187,7 +1230,7 @@ class SankeyPlotAccessor:
         self._stats._require_solution()
         xr_select, flow_filter, bus_filter, component_filter, carrier_filter = self._extract_flow_filters(select)
 
-        ds = self._stats.flow_hours.copy()
+        ds = self._stats.flow_hours
 
         # Apply period/scenario weights
         if 'period' in ds.dims and self._fs.period_weights is not None:
@@ -1577,10 +1620,8 @@ class StatisticsPlotAccessor:
             return PlotResult(data=xr.Dataset(), figure=go.Figure())
 
         # Get data from statistics
-        if unit == 'flow_rate':
-            ds = self._stats.flow_rates[[lbl for lbl in filtered_labels if lbl in self._stats.flow_rates]]
-        else:
-            ds = self._stats.flow_hours[[lbl for lbl in filtered_labels if lbl in self._stats.flow_hours]]
+        source = self._stats.flow_rates if unit == 'flow_rate' else self._stats.flow_hours
+        ds = source[[lbl for lbl in filtered_labels if lbl in source]]
 
         # Negate inputs
         for label in input_labels:
@@ -2167,13 +2208,22 @@ class StatisticsPlotAccessor:
         """
         self._stats._require_solution()
 
-        # Get the appropriate effects dataset based on aspect
-        effects_ds = {
-            'total': self._stats.total_effects,
-            'temporal': self._stats.temporal_effects,
-            'periodic': self._stats.periodic_effects,
-        }.get(aspect)
-        if effects_ds is None:
+        # Get the appropriate effects dataset based on aspect (only build the one needed)
+        if aspect == 'total':
+            effects_ds = self._stats.total_effects
+        elif aspect == 'periodic':
+            effects_ds = self._stats.periodic_effects
+        elif aspect == 'temporal':
+            # The time-resolved data is only needed when plotting over time or selecting along time.
+            # Otherwise time is summed away below, so use the small summed variant instead.
+            # (Clustered systems keep the time-resolved path, which sums 'time' but keeps 'cluster'.)
+            selects_time = select is not None and any(k in ('time', 'cluster') for k in select)
+            if by == 'time' or selects_time or self._fs.clusters is not None:
+                effects_ds = self._stats.temporal_effects
+            else:
+                # Summing over time treats missing shares as 0, so match that here
+                effects_ds = self._stats.temporal_effects_summed.fillna(0)
+        else:
             raise ValueError(f"Aspect '{aspect}' not valid. Choose from 'total', 'temporal', 'periodic'.")
 
         # Filter to specific effect(s) and apply selection
@@ -2388,10 +2438,8 @@ class StatisticsPlotAccessor:
         output_labels = [f.label_full for f in component.outputs.values()]
         all_labels = input_labels + output_labels
 
-        if unit == 'flow_rate':
-            ds = self._stats.flow_rates[[lbl for lbl in all_labels if lbl in self._stats.flow_rates]]
-        else:
-            ds = self._stats.flow_hours[[lbl for lbl in all_labels if lbl in self._stats.flow_hours]]
+        source = self._stats.flow_rates if unit == 'flow_rate' else self._stats.flow_hours
+        ds = source[[lbl for lbl in all_labels if lbl in source]]
 
         # Negate outputs for balance view (discharging shown as negative)
         for label in output_labels:
