@@ -59,7 +59,7 @@ flow_system.stats           # Convenient analysis accessor
 
 **Get started with real examples:**
 - 📚 [Full Documentation](https://flixopt.github.io/flixopt/latest/)
-- 💡 [Examples Gallery](https://flixopt.github.io/flixopt/latest/examples/) - Complete working examples from simple to complex
+- 💡 [Examples Gallery](https://flixopt.github.io/flixopt/latest/notebooks/) - Complete working examples from simple to complex
 - 🔧 [API Reference](https://flixopt.github.io/flixopt/latest/api-reference/)
 
 ---
