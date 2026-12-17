@@ -11,6 +11,13 @@ For more details regarding the individual PRs and contributors, please refer to 
 
 ---
 
+## [9.1.2](https://github.com/flixOpt/flixopt/compare/v9.1.1...v9.1.2) (2026-12-17)
+
+
+### Performance Improvements
+
+* aggregate only time-varying data in apply_clustering ([#793](https://github.com/flixOpt/flixopt/issues/793)) ([8b1ac76](https://github.com/flixOpt/flixopt/commit/8b1ac767704acfc52dbc5e9eb520801bb07f24ed))
+
 ## [9.1.1](https://github.com/flixOpt/flixopt/compare/v9.1.0...v9.1.1) (2026-12-09)
 
 
