@@ -234,6 +234,23 @@ class TestNetCDFRoundtrip:
         if isinstance(flow_system.timesteps, pd.DatetimeIndex):
             pd.testing.assert_index_equal(restored.timesteps, flow_system.timesteps)
 
+    @pytest.mark.parametrize('unit', ['s', 'ms', 'us', 'ns'])
+    def test_netcdf_roundtrip_timesteps_in_any_unit(self, tmp_path, unit):
+        """Timesteps of any resolution (pandas 3 defaults to 'us') survive a round-trip unchanged."""
+        import pandas as pd
+
+        timesteps = pd.date_range('2020-01-01', periods=4, freq='h', unit=unit)
+        fs = fx.FlowSystem(timesteps=timesteps)
+        fs.add_elements(fx.Bus('heat'), fx.Effect('costs', unit='EUR', is_objective=True))
+        fs.add_elements(fx.Sink('demand', inputs=[fx.Flow('in', bus='heat', size=10)]))
+
+        path = tmp_path / 'test_timesteps_unit.nc'
+        fs.to_netcdf(path)
+        restored = fx.FlowSystem.from_netcdf(path)
+
+        pd.testing.assert_index_equal(restored.timesteps, fs.timesteps)
+        assert (fs.timesteps == timesteps).all()
+
     def test_netcdf_roundtrip_preserves_periods(self, tmp_path):
         """Test that periods are preserved correctly after round-trip."""
         import pandas as pd

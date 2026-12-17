@@ -303,6 +303,9 @@ class FlowSystem(Interface, CompositeContainerMixin[Element]):
             timesteps = timesteps.rename('time')
         if not timesteps.is_monotonic_increasing:
             raise ValueError('timesteps must be sorted')
+        if isinstance(timesteps, pd.DatetimeIndex):
+            # pandas 3 defaults to microseconds; use nanoseconds, as netCDF decoding does
+            timesteps = timesteps.as_unit('ns')
         return timesteps
 
     @staticmethod
