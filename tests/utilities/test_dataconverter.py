@@ -187,6 +187,22 @@ class TestSeriesConversion:
         with pytest.raises(ConversionError):
             DataConverter.to_dataarray(series, coords={'time': time_coords})
 
+    @pytest.mark.parametrize('as_frame', [False, True], ids=['series', 'dataframe'])
+    def test_series_matching_index_other_datetime_unit(self, as_frame):
+        """Same timestamps in another datetime unit (pandas 3 defaults to 'us') still match."""
+        time_ns = pd.date_range('2024-01-01', periods=5, freq='h', name='time', unit='ns')
+        data = pd.Series([10, 20, 30, 40, 50], index=time_ns.as_unit('us'))
+        if as_frame:
+            data = data.to_frame('value')
+
+        result = DataConverter.to_dataarray(data, coords={'time': time_ns})
+        assert result.dims == ('time',)
+        assert np.array_equal(result.values, [10, 20, 30, 40, 50])
+
+        shifted = pd.Series([10, 20, 30, 40, 50], index=time_ns.as_unit('us') + pd.Timedelta('1us'))
+        with pytest.raises(ConversionError):
+            DataConverter.to_dataarray(shifted, coords={'time': time_ns})
+
     def test_series_broadcast_to_multiple_coords(self, time_coords, scenario_coords):
         """Series stays in minimal form with matched dimension only (no broadcast at conversion)."""
         # Time series stays as 1D with time dim only
