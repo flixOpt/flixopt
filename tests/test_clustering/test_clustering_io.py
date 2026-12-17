@@ -966,3 +966,95 @@ class TestApplyClusteringFromClusteringResult:
 
         assert applied.clustering.n_clusters == clustering.n_clusters
         xr.testing.assert_equal(applied.clustering.cluster_assignments, clustering.cluster_assignments)
+
+
+class TestApplyClusteringTimeVaryingOnly:
+    """``apply_clustering()`` aggregates only time-varying data, like ``cluster()``.
+
+    Scalar parameters are copied unchanged by the builder; pushing them through
+    tsam (broadcast to every timestep, period and scenario) only costs time.
+    """
+
+    @staticmethod
+    def _system_varying_only_in_time():
+        """Periods and scenarios exist, but no time series varies along them."""
+        timesteps = pd.date_range('2024-01-01', periods=72, freq='h')
+        wave = np.sin(np.linspace(0, 2 * np.pi, 24))
+        profile = np.concatenate([100 + 40 * wave, 50 + 20 * wave, 100 + 40 * wave]) / 100
+        fs = fx.FlowSystem(
+            timesteps,
+            periods=pd.Index([2024, 2025], name='period'),
+            scenarios=pd.Index(['high', 'low'], name='scenario'),
+        )
+        fs.add_elements(
+            fx.Bus('heat'),
+            fx.Effect('costs', unit='EUR', is_objective=True, is_standard=True),
+            fx.Sink('demand', inputs=[fx.Flow('in', bus='heat', fixed_relative_profile=profile, size=10)]),
+            fx.Source(
+                'source',
+                outputs=[fx.Flow('out', bus='heat', size=50, effects_per_flow_hour={'costs': np.linspace(1, 2, 72)})],
+            ),
+        )
+        return fs
+
+    @staticmethod
+    def _assert_same_data(fs_a, fs_b):
+        ds_a = fs_a.to_dataset(include_solution=False)
+        ds_b = fs_b.to_dataset(include_solution=False)
+        assert set(ds_a.data_vars) == set(ds_b.data_vars)
+        for name in ds_a.data_vars:
+            xr.testing.assert_equal(ds_a[name], ds_b[name])
+
+    def test_reapplying_reproduces_cluster(self, system_with_periods_and_scenarios):
+        pytest.importorskip('tsam')
+        fs = system_with_periods_and_scenarios
+        fs_clustered = fs.transform.cluster(n_clusters=2, cluster_duration='1D')
+
+        fs_applied = fs.transform.apply_clustering(fs_clustered.clustering)
+
+        self._assert_same_data(fs_clustered, fs_applied)
+
+    def test_slice_dims_without_time_varying_data(self):
+        """Slice dims missing from every time series are still sliced over."""
+        pytest.importorskip('tsam')
+        fs = self._system_varying_only_in_time()
+        fs_clustered = fs.transform.cluster(n_clusters=2, cluster_duration='1D')
+
+        fs_applied = fs.transform.apply_clustering(fs_clustered.clustering)
+
+        assert set(fs_applied.clustering.dim_names) == {'period', 'scenario'}
+        self._assert_same_data(fs_clustered, fs_applied)
+
+    def test_infinite_scalar_parameter(self):
+        """A non-time parameter of ``inf`` (no limit) must not reach tsam's normalization."""
+        pytest.importorskip('tsam')
+        fs = self._system_varying_only_in_time()
+        fs.add_elements(fx.Effect('CO2', unit='t', maximum_total=np.inf))
+        fs_clustered = fs.transform.cluster(n_clusters=2, cluster_duration='1D')
+
+        fs_applied = fs.transform.apply_clustering(fs_clustered.clustering)
+
+        assert np.isinf(fs_applied.to_dataset(include_solution=False)['CO2|maximum_total']).all()
+        self._assert_same_data(fs_clustered, fs_applied)
+
+    def test_only_time_varying_data_reaches_tsam(self, system_with_periods_and_scenarios, monkeypatch):
+        pytest.importorskip('tsam')
+        import tsam_xarray
+
+        fs = system_with_periods_and_scenarios
+        fs_clustered = fs.transform.cluster(n_clusters=2, cluster_duration='1D')
+        ds = fs.to_dataset(include_solution=False)
+        time_varying = {name for name in ds.data_vars if 'time' in ds[name].dims}
+        assert len(time_varying) < len(ds.data_vars), 'fixture must also hold scalar parameters'
+
+        seen = {}
+        original_apply = tsam_xarray.ClusteringResult.apply
+
+        def spy(self, da, **kwargs):
+            seen['variables'] = set(da.coords['variable'].values)
+            return original_apply(self, da, **kwargs)
+
+        monkeypatch.setattr(tsam_xarray.ClusteringResult, 'apply', spy)
+        fs.transform.apply_clustering(fs_clustered.clustering)
+
+        assert seen['variables'] == time_varying
