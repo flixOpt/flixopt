@@ -1025,6 +1025,18 @@ class TestApplyClusteringTimeVaryingOnly:
         assert set(fs_applied.clustering.dim_names) == {'period', 'scenario'}
         self._assert_same_data(fs_clustered, fs_applied)
 
+    def test_infinite_scalar_parameter(self):
+        """A non-time parameter of ``inf`` (no limit) must not reach tsam's normalization."""
+        pytest.importorskip('tsam')
+        fs = self._system_varying_only_in_time()
+        fs.add_elements(fx.Effect('CO2', unit='t', maximum_total=np.inf))
+        fs_clustered = fs.transform.cluster(n_clusters=2, cluster_duration='1D')
+
+        fs_applied = fs.transform.apply_clustering(fs_clustered.clustering)
+
+        assert np.isinf(fs_applied.to_dataset(include_solution=False)['CO2|maximum_total']).all()
+        self._assert_same_data(fs_clustered, fs_applied)
+
     def test_only_time_varying_data_reaches_tsam(self, system_with_periods_and_scenarios, monkeypatch):
         pytest.importorskip('tsam')
         import tsam_xarray
