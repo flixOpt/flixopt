@@ -55,7 +55,8 @@ def create_flow_system(
             coords={'time': timesteps, 'period': periods},
         )
 
-    fs = fx.FlowSystem(timesteps, periods=periods)
+    # Periods are consecutive years, so the last one weighs 1 (explicit for --periods 1)
+    fs = fx.FlowSystem(timesteps, periods=periods, weight_of_last_period=1)
     elements = [
         fx.Bus('Heat'),
         fx.Bus('Elec'),
