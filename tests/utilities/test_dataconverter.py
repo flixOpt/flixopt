@@ -203,6 +203,13 @@ class TestSeriesConversion:
         with pytest.raises(ConversionError):
             DataConverter.to_dataarray(shifted, coords={'time': time_ns})
 
+        # A finer index must not be truncated to a coarser target unit
+        shifted_ns = pd.Series([10, 20, 30, 40, 50], index=time_ns + pd.Timedelta('1ns'))
+        with pytest.raises(ConversionError):
+            DataConverter.to_dataarray(shifted_ns, coords={'time': time_ns.as_unit('us')})
+        result = DataConverter.to_dataarray(data, coords={'time': time_ns.as_unit('s')})
+        assert result.dims == ('time',)
+
     def test_series_broadcast_to_multiple_coords(self, time_coords, scenario_coords):
         """Series stays in minimal form with matched dimension only (no broadcast at conversion)."""
         # Time series stays as 1D with time dim only

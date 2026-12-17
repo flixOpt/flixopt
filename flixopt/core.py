@@ -135,11 +135,12 @@ class DataConverter:
         # Attempt exact index matching with each target dimension
         for dim_name in target_dims:
             target_index = target_coords[dim_name]
-            index = data.index
-            if isinstance(index, pd.DatetimeIndex) and isinstance(target_index, pd.DatetimeIndex):
-                # pandas 2 compares datetime units in equals(); timesteps are stored in ns
-                index = index.as_unit(target_index.unit)
-            if index.equals(target_index):
+            index, target = data.index, target_index
+            if isinstance(index, pd.DatetimeIndex) and isinstance(target, pd.DatetimeIndex):
+                # pandas 2 compares datetime units in equals(); compare in the finer unit (lossless)
+                unit = max(index.unit, target.unit, key=['s', 'ms', 'us', 'ns'].index)
+                index, target = index.as_unit(unit), target.as_unit(unit)
+            if index.equals(target):
                 return xr.DataArray(data.values.copy(), coords={dim_name: target_index}, dims=dim_name)
 
         # No exact matches found
