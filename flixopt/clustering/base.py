@@ -53,7 +53,7 @@ class Clustering:
             and len(original_timesteps) > 0
             and isinstance(original_timesteps[0], str)
         ):
-            original_timesteps = pd.DatetimeIndex([pd.Timestamp(ts) for ts in original_timesteps])
+            original_timesteps = pd.DatetimeIndex([pd.Timestamp(ts) for ts in original_timesteps]).as_unit('ns')
 
         # Store tsam_xarray AggregationResult if provided (full data access)
         self._aggregation_result = _aggregation_result
