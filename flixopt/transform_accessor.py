@@ -110,15 +110,14 @@ class _ReducedFlowSystemBuilder:
                 f'(known: {known_dims}, all: {representatives.dims})'
             )
         variable_dim = unknown_dims[0]
-        for var_name in representatives.coords[variable_dim].values:
-            da = representatives.sel({variable_dim: var_name}, drop=True)
-            # Rename timestep -> time and assign our coordinates
-            da = da.rename({'timestep': 'time'})
-            da = da.assign_coords(cluster=self._cluster_coords, time=self._time_coords)
-            # Ensure cluster and time are first two dims
-            other_dims = [d for d in da.dims if d not in ('cluster', 'time')]
-            da = da.transpose('cluster', 'time', *other_dims)
-            result[str(var_name)] = self._unrename(da)
+        # Rename, re-coordinate and transpose once for all variables, then take
+        # per-variable views: doing this per variable dominates for 100+ variables.
+        other_dims = [d for d in representatives.dims if d not in (variable_dim, 'cluster', 'timestep')]
+        reps = representatives.rename({'timestep': 'time'})
+        reps = reps.assign_coords(cluster=self._cluster_coords, time=self._time_coords)
+        reps = self._unrename(reps.transpose(variable_dim, 'cluster', 'time', *other_dims))
+        for i, var_name in enumerate(reps.coords[variable_dim].values):
+            result[str(var_name)] = reps.isel({variable_dim: i}, drop=True)
         return result
 
     def build_segment_durations(self) -> xr.DataArray:
@@ -1573,25 +1572,34 @@ class TransformAccessor:
         if rename_map:
             ds = ds.rename(rename_map)
 
+        # Only time-varying variables are aggregated (as in cluster()); the rest are
+        # copied as-is by the builder. Stacking them all would broadcast every scalar
+        # parameter to (time, period, scenario) and run it through tsam for nothing.
+        ds_time_varying = ds[[name for name in ds.data_vars if 'time' in ds[name].dims]]
+        if not ds_time_varying.data_vars:
+            raise ValueError('No time-varying data found to apply the clustering to. Check your input data.')
+
+        # Map dim names to renamed versions (e.g., period → _period)
+        slice_dims = [rename_map.get(d, d) for d in clustering.dim_names]
+
         # Apply existing clustering to full data
         logger.info('Applying clustering...')
         with warnings.catch_warnings():
             warnings.filterwarnings('ignore', category=UserWarning, message='.*minimal value.*exceeds.*')
-            da_full = ds.to_dataarray(dim='variable')
+            da_full = ds_time_varying.to_dataarray(dim='variable')
 
-            # Ensure extra dims are present in DataArray
-            for _orig_name, renamed in rename_map.items():
-                if renamed not in da_full.dims and renamed in ds.dims:
-                    if renamed in da_full.coords:
-                        da_full = da_full.drop_vars(renamed)
-                    da_full = da_full.expand_dims({renamed: ds.coords[renamed].values})
+            # Ensure the clustering's slice dims are present in the DataArray, even if
+            # no time-varying variable varies along them (tsam_xarray slices over them)
+            for dim_name in slice_dims:
+                if dim_name not in da_full.dims and dim_name in ds.dims:
+                    if dim_name in da_full.coords:
+                        da_full = da_full.drop_vars(dim_name)
+                    da_full = da_full.expand_dims({dim_name: ds.coords[dim_name].values})
 
             # Get clustering result with correct dim names for the renamed data
             from tsam_xarray import ClusteringResult as ClusteringResultClass
 
             cr_result = clustering.clustering_result
-            # Map dim names to renamed versions (e.g., period → _period)
-            slice_dims = [rename_map.get(d, d) for d in clustering.dim_names]
             cr_result = ClusteringResultClass(
                 time_dim='time',
                 cluster_dim=['variable'],
